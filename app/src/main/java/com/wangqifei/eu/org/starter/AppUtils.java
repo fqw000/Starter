@@ -207,8 +207,8 @@ public class AppUtils {
             for (ActivityManager.RunningServiceInfo info : list) {
                 if (info.service == null) continue;
                 if (pkg.equals(info.service.getPackageName())) return true;
-                if (info.processName != null && (info.processName.equals(pkg)
-                        || info.processName.startsWith(pkg + ":"))) return true;
+                if (info.process != null && (info.process.equals(pkg)
+                        || info.process.startsWith(pkg + ":"))) return true;
             }
         } catch (Exception e) {
             Log.w(TAG, "check services failed: " + pkg, e);
