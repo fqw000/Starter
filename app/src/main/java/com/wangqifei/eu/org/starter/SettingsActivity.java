@@ -141,7 +141,7 @@ public class SettingsActivity extends Activity {
         LinearLayout footer = new LinearLayout(this);
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setGravity(Gravity.CENTER);
-        footer.addView(footerItem("自启动应用在开机时拉起；清后台后按 Home 也会自动补拉。"));
+        footer.addView(footerItem("自启动应用通过服务保活；服务消失后自动补拉，不打开窗口。"));
         footer.addView(hSpace(16));
         footer.addView(footerItem("平时按 Home 回到真正桌面；点本图标打开本设置。"));
         footer.addView(hSpace(16));
@@ -191,7 +191,7 @@ public class SettingsActivity extends Activity {
         LinearLayout autoHeader = new LinearLayout(this);
         autoHeader.setOrientation(LinearLayout.HORIZONTAL);
         autoHeader.setGravity(Gravity.CENTER_VERTICAL);
-        TextView autoTitle = section("开机自启动应用");
+        TextView autoTitle = section("开机自启动/保活应用");
         autoTitle.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f));
         autoTitle.setPadding(0, 0, 0, 0);
         autoHeader.addView(autoTitle);
@@ -239,9 +239,10 @@ public class SettingsActivity extends Activity {
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
         row2.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 0.9f));
-        row2.addView(actionTile(R.drawable.ic_tile_reboot, "模拟开机测试", false, () -> {
-            prefs.setNeedAutoStart(true);
-            toast("已标记，按 Home 测试");
+        row2.addView(actionTile(R.drawable.ic_tile_reboot, "模拟测试", false, () -> {
+            AppUtils.ensureAutoAppsServicesAlive(this, prefs.getAutoApps());
+            KeepAliveReceiver.schedule(this);
+            toast("已拉起服务并启动保活检测");
         }));
         row2.addView(hSpace(8));
         row2.addView(actionTile(R.drawable.ic_tile_save, "保存设置", true, () -> {
@@ -461,7 +462,9 @@ public class SettingsActivity extends Activity {
             String pkg = show.get(index);
             prefs.addAutoApp(pkg);
             refresh();
-            toast("已添加 " + AppUtils.getAppLabel(this, pkg));
+            boolean keepable = AppUtils.hasStartableService(this, pkg);
+            toast("已添加 " + AppUtils.getAppLabel(this, pkg)
+                    + (keepable ? "，将按服务保活" : "，该应用无可导出服务，无法免窗口保活"));
         }).show();
     }
 
