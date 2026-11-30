@@ -217,8 +217,58 @@ public class AppUtils {
     }
 
     /**
-     * 保活核心：服务不在就补 startService，绝不启动 Activity。
-     * @return 是否实际发出了 startService
+     * 查找目标应用中可通过显式广播唤醒的 receiver（多为 BootReceiver）。
+     * 针对只有未导出 Service、但监听开机/唤醒广播的应用（如 fakeatv）。
+     */
+    private static List<ComponentName> findWakeReceivers(Context context, String pkg) {
+        List<ComponentName> result = new ArrayList<>();
+        if (TextUtils.isEmpty(pkg)) return result;
+        String[] actions = {
+                Intent.ACTION_USER_PRESENT,
+                Intent.ACTION_BOOT_COMPLETED,
+                "android.intent.action.QUICKBOOT_POWERON"
+        };
+        PackageManager pm = context.getPackageManager();
+        for (String action : actions) {
+            Intent q = new Intent(action);
+            q.setPackage(pkg);
+            List<ResolveInfo> list = pm.queryBroadcastReceivers(q, 0);
+            for (ResolveInfo ri : list) {
+                if (ri.activityInfo == null) continue;
+                ComponentName cn = new ComponentName(
+                        ri.activityInfo.packageName, ri.activityInfo.name);
+                if (!result.contains(cn)) result.add(cn);
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 用显式广播唤醒目标应用的 receiver，让目标应用自行拉起服务。
+     * 只发广播，不启动任何 Activity，不会抢真正桌面的前台。
+     */
+    public static boolean wakeByBroadcast(Context context, String pkg) {
+        List<ComponentName> receivers = findWakeReceivers(context, pkg);
+        if (receivers.isEmpty()) return false;
+        boolean sent = false;
+        for (ComponentName cn : receivers) {
+            try {
+                Intent wake = new Intent(Intent.ACTION_USER_PRESENT);
+                wake.setComponent(cn);
+                context.sendBroadcast(wake);
+                Log.i(TAG, "keep-alive broadcast: " + cn.flattenToString());
+                sent = true;
+            } catch (Exception e) {
+                Log.w(TAG, "wake broadcast failed: " + cn, e);
+            }
+        }
+        return sent;
+    }
+
+    /**
+     * 保活核心：服务不在就补拉，绝不启动 Activity。
+     * 优先 startService 导出服务；无导出服务时用显式广播唤醒其开机/唤醒 receiver。
+     * @return 是否实际发出了拉起动作
      */
     public static boolean ensureServiceAlive(Context context, String pkg) {
         if (TextUtils.isEmpty(pkg)) return false;
@@ -228,7 +278,15 @@ public class AppUtils {
         }
         List<ComponentName> services = findStartableServices(context, pkg);
         if (services.isEmpty()) {
-            Log.w(TAG, "no startable service for " + pkg + " (cannot keep alive without UI)");
+            // 没有可 startService 的导出服务时，退一步用显式广播唤醒其 receiver。
+            // 实测：fakeatv 的 BootReceiver 收到 USER_PRESENT 后会拉起 AtvService，
+            // 且不会打开 Activity、不抢桌面前台。
+            if (wakeByBroadcast(context, pkg)) {
+                Log.i(TAG, "keep-alive via broadcast: " + pkg);
+                return true;
+            }
+            Log.w(TAG, "no startable service or wake receiver for " + pkg
+                    + " (cannot keep alive without UI)");
             return false;
         }
         boolean started = false;
