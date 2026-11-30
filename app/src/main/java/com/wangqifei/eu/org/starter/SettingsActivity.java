@@ -1,14 +1,17 @@
 package com.wangqifei.eu.org.starter;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -141,7 +144,7 @@ public class SettingsActivity extends Activity {
         LinearLayout footer = new LinearLayout(this);
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setGravity(Gravity.CENTER);
-        footer.addView(footerItem("自启动应用通过服务保活；服务消失后自动补拉，不打开窗口。"));
+        footer.addView(footerItem("服务保活优先；无导出服务的应用可用「唤醒」配置自定义广播拉起。"));
         footer.addView(hSpace(16));
         footer.addView(footerItem("平时按 Home 回到真正桌面；点本图标打开本设置。"));
         footer.addView(hSpace(16));
@@ -376,6 +379,14 @@ public class SettingsActivity extends Activity {
             });
         };
 
+        // 唤醒配置按钮：打开对话框设置“非保护广播 action + 目标 receiver 组件”
+        TextView wakeBtn = text("唤醒", 12, C_ACCENT, false);
+        wakeBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+        wakeBtn.setVisibility(View.INVISIBLE);
+        wakeBtn.setTag("wake_btn");
+        makeFocusable(wakeBtn, () -> showWakeConfigDialog(pkgFinal, labelFinal));
+        row.addView(wakeBtn);
+
         TextView remove = text("移除", 12, C_RED, false);
         remove.setPadding(dp(10), dp(5), dp(10), dp(5));
         remove.setVisibility(View.INVISIBLE);
@@ -386,20 +397,11 @@ public class SettingsActivity extends Activity {
         row.setFocusable(true);
         row.setFocusableInTouchMode(true);
         row.setClickable(true);
-        row.setOnClickListener(v -> doRemove.run());
-        row.setOnKeyListener((v, keyCode, event) -> {
-            if (event.getAction() == KeyEvent.ACTION_UP
-                    && (keyCode == KeyEvent.KEYCODE_DPAD_CENTER
-                    || keyCode == KeyEvent.KEYCODE_ENTER)) {
-                doRemove.run();
-                return true;
-            }
-            return false;
-        });
+        // 行本身聚焦时只展开操作按钮，不再直接触发移除，避免误删
         row.setOnFocusChangeListener((v, hasFocus) -> {
+            wakeBtn.setVisibility(hasFocus ? View.VISIBLE : View.INVISIBLE);
             remove.setVisibility(hasFocus ? View.VISIBLE : View.INVISIBLE);
             applyFocusStyle(v, hasFocus, C_ROW);
-            if (hasFocus) remove.setFocusable(true);
         });
         return row;
     }
@@ -463,9 +465,54 @@ public class SettingsActivity extends Activity {
             prefs.addAutoApp(pkg);
             refresh();
             boolean keepable = AppUtils.hasStartableService(this, pkg);
-            toast("已添加 " + AppUtils.getAppLabel(this, pkg)
-                    + (keepable ? "，将按服务保活" : "，该应用无可导出服务，无法免窗口保活"));
+            toast(keepable ? "已添加 " + AppUtils.getAppLabel(this, pkg) + "，将按服务保活"
+                    : "已添加 " + AppUtils.getAppLabel(this, pkg) + "，请点该行的「唤醒」配置广播");
         }).show();
+    }
+
+    /**
+     * 配置该应用的唤醒广播（非保护 action + 目标 receiver）。
+     * 仅当应用无可导出服务时生效；用自定义广播唤醒其 receiver，由目标应用自己拉起服务，
+     * 全程不启动 Activity、不抢桌面。
+     */
+    private void showWakeConfigDialog(final String pkg, String label) {
+        Prefs.WakeConfig cur = prefs.getWakeConfig(pkg);
+        String action = cur != null ? cur.action : "";
+        String component = cur != null ? cur.component : "";
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(12), dp(20), dp(4));
+
+        box.addView(text("广播 Action（必须为非系统保护广播）", 12, C_SUB, false));
+        final EditText actionInput = new EditText(this);
+        actionInput.setText(action);
+        actionInput.setHint("例：com.dangbei.action.WAKEUP");
+        actionInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        box.addView(actionInput);
+        box.addView(spacer(10));
+
+        box.addView(text("目标 Receiver 组件", 12, C_SUB, false));
+        final EditText compInput = new EditText(this);
+        compInput.setText(component);
+        compInput.setHint("例：" + pkg + "/.BootReceiver");
+        compInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        box.addView(compInput);
+        box.addView(spacer(6));
+        box.addView(text("留空并保存可清除该应用的唤醒配置。", 11, C_MUTED, false));
+
+        new AlertDialog.Builder(this)
+                .setTitle("唤醒配置 - " + label)
+                .setView(box)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("保存", (dialog, which) -> {
+                    String a = actionInput.getText().toString().trim();
+                    String c = compInput.getText().toString().trim();
+                    prefs.setWakeConfig(pkg, a, c);
+                    toast(TextUtils.isEmpty(a) ? "已清除唤醒配置" : "已保存唤醒广播");
+                    refresh();
+                })
+                .show();
     }
 
     // ——— helpers ———

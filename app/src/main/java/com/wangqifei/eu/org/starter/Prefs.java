@@ -14,6 +14,7 @@ public class Prefs {
     private static final String KEY_AUTO_APPS = "auto_apps";
     private static final String KEY_CONFIGURED = "configured";
     private static final String KEY_NEED_AUTO_START = "need_auto_start";
+    private static final String KEY_WAKE_CONFIGS = "wake_configs";
 
     private final SharedPreferences sp;
 
@@ -72,5 +73,54 @@ public class Prefs {
 
     public void setNeedAutoStart(boolean v) {
         sp.edit().putBoolean(KEY_NEED_AUTO_START, v).apply();
+    }
+
+    /**
+     * 每个自启动应用的“唤醒广播”配置：action|组件。
+     * 组件可为 pkg/.Class 或 pkg/Class，action 必须为非系统保护广播，
+     * 否则第三方身份发送会被 ActivityManagerService 抛 SecurityException。
+     */
+    public static class WakeConfig {
+        public final String action;
+        public final String component;
+
+        public WakeConfig(String action, String component) {
+            this.action = action;
+            this.component = component;
+        }
+
+        public boolean isValid() {
+            return !TextUtils.isEmpty(action) && !TextUtils.isEmpty(component);
+        }
+    }
+
+    private String wakeKey(String pkg) {
+        return KEY_WAKE_CONFIGS + "_" + pkg;
+    }
+
+    /** 返回已保存的唤醒广播；fakeatv 提供真机实测可用的默认值。 */
+    public WakeConfig getWakeConfig(String pkg) {
+        if (TextUtils.isEmpty(pkg)) return null;
+        String raw = sp.getString(wakeKey(pkg), null);
+        if (!TextUtils.isEmpty(raw)) {
+            String[] parts = raw.split("\\|", 2);
+            if (parts.length == 2) return new WakeConfig(parts[0], parts[1]);
+        }
+        // 内置默认：fakeatv 新版 BootReceiver 监听该非保护广播（已真机验证）
+        if ("com.corvofeng.fakeatv".equals(pkg)) {
+            return new WakeConfig("com.dangbei.action.WAKEUP",
+                    "com.corvofeng.fakeatv/.BootReceiver");
+        }
+        return null;
+    }
+
+    public void setWakeConfig(String pkg, String action, String component) {
+        if (TextUtils.isEmpty(pkg)) return;
+        if (TextUtils.isEmpty(action) && TextUtils.isEmpty(component)) {
+            sp.edit().remove(wakeKey(pkg)).apply();
+        } else {
+            sp.edit().putString(wakeKey(pkg),
+                    (action == null ? "" : action) + "|" + (component == null ? "" : component)).apply();
+        }
     }
 }

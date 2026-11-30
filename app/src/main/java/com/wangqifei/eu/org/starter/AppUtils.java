@@ -217,60 +217,59 @@ public class AppUtils {
     }
 
     /**
-     * 查找目标应用中可通过显式广播唤醒的 receiver（多为 BootReceiver）。
-     * 针对只有未导出 Service、但监听开机/唤醒广播的应用（如 fakeatv）。
+     * 用用户配置的“非保护广播”唤醒目标应用，由目标应用自行拉起服务。
+     *
+     * 关键约束（真机实证）：
+     * - ACTION_USER_PRESENT / BOOT_COMPLETED 等属于系统 protected-broadcast，
+     *   第三方身份发送会被 ActivityManagerService 抛 SecurityException；
+     *   adb shell（uid=2000）能发是因其位于系统白名单，不能代表第三方应用。
+     * - 因此改为发送用户为目标应用配置的自定义 action（如 com.dangbei.action.WAKEUP），
+     *   且必须以显式 component 指向目标应用导出的 receiver。
+     * - 全程不启动 Activity，不抢真正桌面的前台。
+     *
+     * @param action   非保护广播 action
+     * @param component 目标 receiver，格式 pkg/.Class 或 pkg/Class
      */
-    private static List<ComponentName> findWakeReceivers(Context context, String pkg) {
-        List<ComponentName> result = new ArrayList<>();
-        if (TextUtils.isEmpty(pkg)) return result;
-        String[] actions = {
-                Intent.ACTION_USER_PRESENT,
-                Intent.ACTION_BOOT_COMPLETED,
-                "android.intent.action.QUICKBOOT_POWERON"
-        };
-        PackageManager pm = context.getPackageManager();
-        for (String action : actions) {
-            Intent q = new Intent(action);
-            q.setPackage(pkg);
-            List<ResolveInfo> list = pm.queryBroadcastReceivers(q, 0);
-            for (ResolveInfo ri : list) {
-                if (ri.activityInfo == null) continue;
-                ComponentName cn = new ComponentName(
-                        ri.activityInfo.packageName, ri.activityInfo.name);
-                if (!result.contains(cn)) result.add(cn);
-            }
+    public static boolean wakeByBroadcast(Context context, String action, String component) {
+        if (TextUtils.isEmpty(action) || TextUtils.isEmpty(component)) return false;
+        ComponentName cn = parseComponent(component);
+        if (cn == null) {
+            Log.w(TAG, "invalid wake component: " + component);
+            return false;
         }
-        return result;
+        try {
+            Intent wake = new Intent(action);
+            wake.setComponent(cn);
+            context.sendBroadcast(wake);
+            Log.i(TAG, "keep-alive broadcast: " + action + " -> " + cn.flattenToString());
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "wake broadcast failed: " + action + " -> " + cn, e);
+            return false;
+        }
     }
 
-    /**
-     * 用显式广播唤醒目标应用的 receiver，让目标应用自行拉起服务。
-     * 只发广播，不启动任何 Activity，不会抢真正桌面的前台。
-     */
-    public static boolean wakeByBroadcast(Context context, String pkg) {
-        List<ComponentName> receivers = findWakeReceivers(context, pkg);
-        if (receivers.isEmpty()) return false;
-        boolean sent = false;
-        for (ComponentName cn : receivers) {
-            try {
-                Intent wake = new Intent(Intent.ACTION_USER_PRESENT);
-                wake.setComponent(cn);
-                context.sendBroadcast(wake);
-                Log.i(TAG, "keep-alive broadcast: " + cn.flattenToString());
-                sent = true;
-            } catch (Exception e) {
-                Log.w(TAG, "wake broadcast failed: " + cn, e);
-            }
-        }
-        return sent;
+    /** 解析 pkg/.Class 或 pkg/Class 形式的组件名 */
+    private static ComponentName parseComponent(String raw) {
+        if (TextUtils.isEmpty(raw)) return null;
+        String[] parts = raw.split("/");
+        if (parts.length != 2) return null;
+        String pkg = parts[0];
+        String cls = parts[1];
+        if (cls.startsWith(".")) cls = pkg + cls;
+        if (TextUtils.isEmpty(pkg) || TextUtils.isEmpty(cls)) return null;
+        return new ComponentName(pkg, cls);
     }
 
     /**
      * 保活核心：服务不在就补拉，绝不启动 Activity。
-     * 优先 startService 导出服务；无导出服务时用显式广播唤醒其开机/唤醒 receiver。
+     * 优先 startService 导出服务；无导出服务时用“用户配置的非保护广播”唤醒其 receiver。
+     *
+     * @param wake 该应用的唤醒广播配置（可为 null）。仅当无导出服务时使用。
      * @return 是否实际发出了拉起动作
      */
-    public static boolean ensureServiceAlive(Context context, String pkg) {
+    public static boolean ensureServiceAlive(Context context, String pkg,
+                                             Prefs.WakeConfig wake) {
         if (TextUtils.isEmpty(pkg)) return false;
         if (isAnyServiceRunning(context, pkg)) {
             Log.d(TAG, "service already running: " + pkg);
@@ -278,14 +277,13 @@ public class AppUtils {
         }
         List<ComponentName> services = findStartableServices(context, pkg);
         if (services.isEmpty()) {
-            // 没有可 startService 的导出服务时，退一步用显式广播唤醒其 receiver。
-            // 实测：fakeatv 的 BootReceiver 收到 USER_PRESENT 后会拉起 AtvService，
-            // 且不会打开 Activity、不抢桌面前台。
-            if (wakeByBroadcast(context, pkg)) {
-                Log.i(TAG, "keep-alive via broadcast: " + pkg);
+            // 无可 startService 的导出服务：改用自定义广播唤醒（非保护 action）。
+            if (wake != null && wake.isValid()
+                    && wakeByBroadcast(context, wake.action, wake.component)) {
+                Log.i(TAG, "keep-alive via custom broadcast: " + pkg);
                 return true;
             }
-            Log.w(TAG, "no startable service or wake receiver for " + pkg
+            Log.w(TAG, "no startable service and no valid wake config for " + pkg
                     + " (cannot keep alive without UI)");
             return false;
         }
@@ -304,10 +302,16 @@ public class AppUtils {
         return started;
     }
 
+    /** 兼容旧调用：不传唤醒配置时从 Prefs 读取（含内置默认值） */
+    public static boolean ensureServiceAlive(Context context, String pkg) {
+        return ensureServiceAlive(context, pkg, new Prefs(context).getWakeConfig(pkg));
+    }
+
     public static void ensureAutoAppsServicesAlive(Context context, List<String> packages) {
         if (packages == null) return;
+        Prefs prefs = new Prefs(context);
         for (String pkg : packages) {
-            ensureServiceAlive(context, pkg);
+            ensureServiceAlive(context, pkg, prefs.getWakeConfig(pkg));
         }
     }
 
