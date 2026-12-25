@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -57,3 +60,17 @@ jobs:
           name: Starter-debug
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 30
+
+      - name: Publish APK to Release (latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Starter 最新构建
+          body: |
+            自动构建发布，来源提交 `${{ github.sha }}`（${{ github.ref_name }}，run #${{ github.run_number }}）。
+            每次构建会覆盖 `latest` 下同名 APK，始终为最新版本。
+          files: app/build/outputs/apk/debug/*.apk
+          overwrite_files: true
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
